@@ -30,7 +30,7 @@ const FREE_CAPABILITIES: Capabilities = {
   canCollectConsentedPhotos: false,
 };
 
-// All Personal plans (including ONE_EVENT and BUSINESS) get the same Personal capabilities.
+// Paid Personal plans share Personal capabilities; Business has its own policy.
 const PERSONAL_CAPABILITIES: Capabilities = {
   ...FREE_CAPABILITIES,
   canPersonaliseEvent: true,
@@ -55,7 +55,7 @@ export function capabilitiesForPlan(plan: EntitlementPlan): Capabilities {
 }
 
 export function isPersonalPlan(value: unknown): value is PersonalPlan {
-  return typeof value === "string" && value in PERSONAL_PLANS;
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(PERSONAL_PLANS, value);
 }
 
 export function addPlanDuration(start: Date, plan: PersonalPlan): Date | null {

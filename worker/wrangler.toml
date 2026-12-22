@@ -1,0 +1,100 @@
+name = "mybishbash-photobooth-api"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+workers_dev = true
+keep_vars = true
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+# ==========================================
+# PRODUCTION ENVIRONMENT
+# ==========================================
+
+[vars]
+ENVIRONMENT = "production"
+PUBLIC_APP_ORIGIN = "https://diy.lumeebooth.com"
+ALLOWED_ORIGINS = "https://diy.lumeebooth.com"
+STRIPE_EXPECTED_LIVEMODE = "true"
+
+# ==========================================
+# STRIPE PRICE IDS
+# Keep these configured in Cloudflare.
+# Uncomment and populate only if necessary.
+# ==========================================
+
+# STRIPE_PRICE_ONE_EVENT = "price_..."
+# STRIPE_PRICE_BUSINESS = "price_..."
+# STRIPE_PRICE_PERSONAL_6_MONTH = "price_..."
+# STRIPE_PRICE_PERSONAL_12_MONTH = "price_..."
+# STRIPE_PRICE_FOUNDING_LIFETIME = "price_..."
+
+# ==========================================
+# CLOUDFLARE D1 DATABASE
+# ==========================================
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mybishbash-db"
+database_id = "e9e3b980-cea1-4005-9e58-a5c4745046b0"
+migrations_dir = "migrations"
+
+# ==========================================
+# BUSINESS BRAND ASSETS
+# Confirm existing bucket name before deployment.
+# ==========================================
+
+[[r2_buckets]]
+binding = "BRAND_ASSETS"
+bucket_name = "mybishbash-photobooth-brand-assets-dev"
+
+# ==========================================
+# CONSENTED GUEST PHOTOGRAPHS
+# Confirm existing bucket name before deployment.
+# ==========================================
+
+[[r2_buckets]]
+binding = "CONSENTED_GUEST_OUTPUTS"
+bucket_name = "mybishbash-photobooth-consented-guest-outputs-dev"
+
+# ==========================================
+# ENTITLEMENT EMAIL QUEUE
+# Confirm existing queue name before deployment.
+# ==========================================
+
+[[queues.producers]]
+binding = "ENTITLEMENT_EMAIL_QUEUE"
+queue = "mybishbash-photobooth-entitlement-email-dev"
+
+# ==========================================
+# CHECKOUT RATE LIMITING
+# ==========================================
+
+[[ratelimits]]
+name = "CHECKOUT_RATE_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 10
+  period = 60
+
+# ==========================================
+# PUBLIC API RATE LIMITING
+# ==========================================
+
+[[ratelimits]]
+name = "PUBLIC_API_RATE_LIMITER"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 120
+  period = 60
+
+# ==========================================
+# PRIVATE SECRETS — CLOUDFARE DASHBOARD ONLY
+# ==========================================
+
+# STRIPE_SECRET_KEY
+# STRIPE_WEBHOOK_SECRET
+# TOKEN_SIGNING_SECRET
+# PLATFORM_ADMIN_BEARER_TOKEN

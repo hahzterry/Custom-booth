@@ -39,7 +39,10 @@ const SIGNATURE_TOLERANCE_SECONDS = 300;
 
 const ACTIVE_CHECKOUT_PLANS = [
   "ONE_EVENT",
+  "PERSONAL_6_MONTH",
   "PERSONAL_12_MONTH",
+  "FOUNDING_LIFETIME",
+  "BUSINESS",
 ] as const;
 
 type ActiveCheckoutPlan =
@@ -54,26 +57,8 @@ function isActiveCheckoutPlan(
   );
 }
 
-/*
- * Canonical catalogue.
- *
- * These prices must match product.js and Stripe.
- * Business remains contact-sales only.
- * Legacy entitlements remain recognizable.
- */
-const CATALOGUE: Record<
-  ActiveCheckoutPlan,
-  { amountMinor: number; currency: "usd" }
-> = {
-  ONE_EVENT: {
-    amountMinor: 4400,
-    currency: "usd",
-  },
-  PERSONAL_12_MONTH: {
-    amountMinor: 22200,
-    currency: "usd",
-  },
-};
+// The policy catalogue is also used when fulfilling the verified webhook.
+const CATALOGUE = PERSONAL_PLANS;
 
 interface CheckoutRequestBody {
   plan?: unknown;
@@ -158,6 +143,7 @@ interface CheckoutRecord {
     | "failed";
   last_error_code: string | null;
   updated_at: string;
+  created_at: string;
 }
 
 interface EntitlementRow {
@@ -320,10 +306,13 @@ function stripePriceId(
   env: Env,
   plan: ActiveCheckoutPlan,
 ): string {
-  const priceId =
-    plan === "ONE_EVENT"
-      ? env.STRIPE_PRICE_ONE_EVENT
-      : env.STRIPE_PRICE_PERSONAL_12_MONTH;
+  const priceId = {
+    ONE_EVENT: env.STRIPE_PRICE_ONE_EVENT,
+    PERSONAL_6_MONTH: env.STRIPE_PRICE_PERSONAL_6_MONTH,
+    PERSONAL_12_MONTH: env.STRIPE_PRICE_PERSONAL_12_MONTH,
+    FOUNDING_LIFETIME: env.STRIPE_PRICE_FOUNDING_LIFETIME,
+    BUSINESS: env.STRIPE_PRICE_BUSINESS,
+  }[plan];
 
   if (
     !priceId ||
@@ -427,7 +416,7 @@ function checkoutRecordResponse(
 /*
  * Create a Stripe Checkout Session.
  *
- * Only One Party and Annual are sold online.
+ * All five paid plans use one-time Stripe Checkout payments.
  * The Stripe webhook, never the redirect, grants access.
  */
 export async function createCheckout(
@@ -452,7 +441,7 @@ export async function createCheckout(
     throw new ApiError(
       400,
       "invalid_plan",
-      "Choose One Party or Annual.",
+      "Choose an available paid plan.",
     );
   }
 
@@ -487,7 +476,7 @@ export async function createCheckout(
             stripe_checkout_url,
             stripe_checkout_expires_at,
             founding_reservation_id,
-            status, last_error_code, updated_at
+            status, last_error_code, updated_at, created_at
        FROM checkout_requests
       WHERE idempotency_key_hash = ?1`,
   )
@@ -534,10 +523,18 @@ export async function createCheckout(
     existing?.stripe_price_id ??
     stripePriceId(env, plan);
 
+  const isFounding = plan === "FOUNDING_LIFETIME";
+  const reservationId = isFounding
+    ? existing?.founding_reservation_id ?? crypto.randomUUID()
+    : null;
+  const expiresAt = new Date(
+    Date.parse(existing?.created_at ?? nowIso) + 31 * 60 * 1000
+  );
+
   if (!existing) {
     await validateStripePrice(env, priceId, plan);
 
-    await env.DB.prepare(
+    const insert = env.DB.prepare(
       `INSERT INTO checkout_requests (
          id, idempotency_key_hash,
          request_fingerprint, plan,
@@ -550,7 +547,7 @@ export async function createCheckout(
          created_at, updated_at
        ) VALUES (
          ?1, ?2, ?3, ?4, ?5, ?6,
-         NULL, NULL, NULL, NULL,
+         NULL, NULL, NULL, ?8,
          'creating', NULL, ?7, ?7
        )`,
     )
@@ -562,8 +559,38 @@ export async function createCheckout(
         email?.normalized ?? null,
         priceId,
         nowIso,
-      )
-      .run();
+        reservationId,
+      );
+    if (isFounding) {
+      // One transaction reserves capacity; no overselling across concurrent requests.
+      try {
+        await env.DB.batch([
+          insert,
+          env.DB.prepare(
+            `INSERT INTO founding_reservations
+                (id, checkout_request_id, stripe_checkout_session_id, status, reserved_at, expires_at, converted_at)
+             SELECT ?1, ?2, NULL, 'reserved', ?3, ?4, NULL
+             WHERE (SELECT COUNT(*) FROM purchases WHERE plan='FOUNDING_LIFETIME')
+                 + (SELECT COUNT(*) FROM founding_reservations WHERE status IN ('reserved','checkout_created')) < ?5`
+          ).bind(reservationId, requestId, nowIso, expiresAt.toISOString(), FOUNDING_LIFETIME_LIMIT),
+          env.DB.prepare(
+            `SELECT CASE WHEN EXISTS (SELECT 1 FROM founding_reservations WHERE id=?1)
+              THEN 1 ELSE json_extract('FOUNDING_SOLD_OUT','$') END`
+          ).bind(reservationId),
+        ]);
+      } catch (error) {
+        const available = await env.DB.prepare(
+          `SELECT (SELECT COUNT(*) FROM purchases WHERE plan='FOUNDING_LIFETIME')
+            + (SELECT COUNT(*) FROM founding_reservations WHERE status IN ('reserved','checkout_created')) AS used`
+        ).first<{ used: number }>();
+        if (Number(available?.used ?? 0) >= FOUNDING_LIFETIME_LIMIT) {
+          throw new ApiError(409, "founding_sold_out", "All Founding Lifetime slots are currently sold or reserved.");
+        }
+        throw error;
+      }
+    } else {
+      await insert.run();
+    }
   } else {
     await env.DB.prepare(
       `UPDATE checkout_requests
@@ -576,9 +603,9 @@ export async function createCheckout(
       .run();
   }
 
-  const expiresAt = new Date(
-    now.getTime() + 31 * 60 * 1000,
-  );
+  if (expiresAt.getTime() <= Date.now()) {
+    throw new ApiError(409, "checkout_expired", "Checkout expired. Start a new request.");
+  }
 
   const form = new URLSearchParams();
 
@@ -599,6 +626,10 @@ export async function createCheckout(
   );
 
   form.set("metadata[mybishbash_plan]", plan);
+  if (reservationId) {
+    form.set("metadata[founding_reservation_id]", reservationId);
+    form.set("payment_method_types[0]", "card");
+  }
   form.set(
     "metadata[checkout_request_id]",
     requestId,
@@ -657,7 +688,7 @@ export async function createCheckout(
     );
   }
 
-  await env.DB.prepare(
+  const markReady = env.DB.prepare(
     `UPDATE checkout_requests
         SET stripe_checkout_session_id = ?1,
             stripe_checkout_url = ?2,
@@ -677,8 +708,22 @@ export async function createCheckout(
       ).toISOString(),
       new Date().toISOString(),
       requestId,
-    )
-    .run();
+    );
+  if (reservationId) {
+    await env.DB.batch([
+      markReady,
+      env.DB.prepare(
+        `UPDATE founding_reservations SET stripe_checkout_session_id=?1, status='checkout_created'
+         WHERE id=?2 AND checkout_request_id=?3 AND status='reserved'`
+      ).bind(session.id, reservationId, requestId),
+      env.DB.prepare(
+        `SELECT CASE WHEN EXISTS (SELECT 1 FROM founding_reservations WHERE id=?1 AND stripe_checkout_session_id=?2
+          AND status IN ('checkout_created','converted')) THEN 1 ELSE json_extract('RESERVATION_MISSING','$') END`
+      ).bind(reservationId, session.id),
+    ]);
+  } else {
+    await markReady.run();
+  }
 
   return json(
     {
@@ -970,7 +1015,7 @@ async function fulfilPaidCheckout(
   }
 
   const planValue = session.metadata?.mybishbash_plan;
-  if (!isPersonalPlan(planValue) || planValue === "BUSINESS") {
+  if (!isPersonalPlan(planValue)) {
     throw new ApiError(400, "invalid_checkout_plan", "This purchase plan is not supported.");
   }
   const plan: PersonalPlan = planValue;
@@ -995,7 +1040,7 @@ async function fulfilPaidCheckout(
     `SELECT id, request_fingerprint, plan, stripe_price_id,
             stripe_checkout_session_id, stripe_checkout_url,
             stripe_checkout_expires_at, founding_reservation_id,
-            status, last_error_code, updated_at
+            status, last_error_code, updated_at, created_at
        FROM checkout_requests
       WHERE id = ?1 AND plan = ?2`,
   ).bind(checkoutRequestId, plan).first<CheckoutRecord>();
@@ -1218,7 +1263,7 @@ async function releaseExpiredCheckout(
           SET status = 'expired',
               updated_at = ?1
         WHERE id = ?2
-          AND stripe_checkout_session_id = ?3
+          AND (stripe_checkout_session_id = ?3 OR stripe_checkout_session_id IS NULL)
           AND status IN ('creating', 'ready')`,
     ).bind(
       receivedAt,
@@ -1238,8 +1283,8 @@ async function releaseExpiredCheckout(
             SET status = 'released'
           WHERE id = ?1
             AND checkout_request_id = ?2
-            AND stripe_checkout_session_id = ?3
-            AND status = 'checkout_created'`,
+            AND (stripe_checkout_session_id = ?3 OR stripe_checkout_session_id IS NULL)
+            AND status IN ('reserved','checkout_created')`,
       ).bind(
         session.metadata.founding_reservation_id,
         requestId,
@@ -1485,39 +1530,18 @@ const action = paymentLifecycleAction(
   await env.DB.batch(statements);
 }
 
-/*
- * Founding Lifetime availability.
- *
- * Retired from new checkout but retained for
- * historical purchases and existing customers.
- */
-export async function foundingAvailability(
-  env: Env,
-): Promise<Response> {
+/* Founding Lifetime availability, including outstanding reservations. */
+export async function foundingAvailability(env: Env): Promise<Response> {
   const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS successful_purchases
-       FROM purchases
-      WHERE plan = 'FOUNDING_LIFETIME'
-        AND status = 'paid'`,
-  ).first<{ successful_purchases: number }>();
-
-  const successfulPurchases = Math.min(
-    FOUNDING_LIFETIME_LIMIT,
-    Number(row?.successful_purchases ?? 0),
-  );
-
-  return json({
-    limit: FOUNDING_LIFETIME_LIMIT,
-    successfulPurchases,
-    remaining: Math.max(
-      0,
-      FOUNDING_LIFETIME_LIMIT - successfulPurchases,
-    ),
-    soldOut:
-      successfulPurchases >= FOUNDING_LIFETIME_LIMIT,
-    label:
-      "Limited to 500 Founding Lifetime memberships",
-  });
+    `SELECT
+       (SELECT COUNT(*) FROM purchases WHERE plan='FOUNDING_LIFETIME') AS sold,
+       (SELECT COUNT(*) FROM founding_reservations WHERE status IN ('reserved','checkout_created')) AS reserved`
+  ).first<{ sold: number; reserved: number }>();
+  const sold = Number(row?.sold ?? 0);
+  const reserved = Number(row?.reserved ?? 0);
+  const remaining = Math.max(0, FOUNDING_LIFETIME_LIMIT - sold - reserved);
+  return json({ limit: FOUNDING_LIFETIME_LIMIT, successfulPurchases: sold,
+    reserved, remaining, soldOut: remaining === 0, label: "Limited to 500 Founding Lifetime memberships" });
 }
 
 /*
@@ -1737,15 +1761,17 @@ async function entitlementResponse(
   accessTokenExpiresAt?: Date,
 ): Promise<Response> {
   const rows = await env.DB.prepare(
-    `SELECT plan, starts_at, expires_at
-       FROM entitlements
-      WHERE customer_id = ?1
-        AND revoked_at IS NULL
-        AND (
-          expires_at IS NULL OR
-          expires_at > ?2
-        )
-      ORDER BY CASE plan
+    `SELECT e.plan, e.starts_at, e.expires_at
+       FROM entitlements e JOIN purchases p ON p.id=e.purchase_id
+      WHERE e.customer_id = ?1
+        AND p.status='paid'
+        AND e.revoked_at IS NULL
+        AND (e.expires_at IS NULL OR e.expires_at > ?2)
+        AND (e.plan NOT IN ('ONE_EVENT','BUSINESS') OR NOT EXISTS (
+          SELECT 1 FROM paid_event_activations a WHERE a.purchase_id=e.purchase_id AND a.ends_at<=?2
+        ))
+      ORDER BY CASE e.plan
+        WHEN 'BUSINESS' THEN 5
         WHEN 'FOUNDING_LIFETIME' THEN 4
         WHEN 'PERSONAL_12_MONTH' THEN 3
         WHEN 'PERSONAL_6_MONTH' THEN 2
@@ -1779,4 +1805,132 @@ async function entitlementResponse(
         }
       : {}),
   });
+}
+
+/*
+ * Verify an advertising conversion without exposing customer information.
+ * The browser must prove it created this checkout using its original
+ * high-entropy Idempotency-Key. D1 is populated by the verified webhook.
+ */
+export async function verifyCheckoutPurchase(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const body = await readJson<{ sessionId?: unknown }>(request, 2048);
+  const sessionId = requireString(body?.sessionId, "sessionId", {
+    min: 12, max: 200,
+  });
+  const key = request.headers.get("Idempotency-Key") ?? "";
+
+  if (!/^cs_(?:live|test)_[A-Za-z0-9_]+$/.test(sessionId) ||
+      !/^[a-f0-9]{64}$/.test(key)) {
+    throw new ApiError(400, "invalid_checkout_verification",
+      "Invalid checkout verification request.");
+  }
+
+  const row = await env.DB.prepare(
+    `SELECT cr.status AS checkout_status,
+            p.id AS transaction_id, p.status AS payment_status,
+            p.plan, p.amount_minor, p.currency
+       FROM checkout_requests cr
+       LEFT JOIN purchases p
+         ON p.stripe_checkout_session_id = cr.stripe_checkout_session_id
+        AND p.plan = cr.plan
+      WHERE cr.stripe_checkout_session_id = ?1
+        AND cr.idempotency_key_hash = ?2
+      LIMIT 1`,
+  ).bind(sessionId, await sha256Hex(key)).first<{
+    checkout_status: CheckoutRecord["status"];
+    transaction_id: string | null;
+    payment_status: "paid" | "refunded" | "disputed" | null;
+    plan: string | null;
+    amount_minor: number | null;
+    currency: string | null;
+  }>();
+
+  if (!row) {
+    throw new ApiError(404, "checkout_not_found",
+      "Checkout could not be verified.");
+  }
+
+  // Never submit test-mode transactions as real Google Ads revenue.
+  if (!expectedStripeLiveMode(env) || !sessionId.startsWith("cs_live_")) {
+    return json({ verified: false, payment_status: "test_mode" });
+  }
+
+  if (row.payment_status === "refunded" ||
+      row.payment_status === "disputed" ||
+      row.checkout_status === "expired" ||
+      row.checkout_status === "failed") {
+    return json({
+      verified: false,
+      payment_status: row.payment_status ?? row.checkout_status,
+    });
+  }
+
+  if (row.checkout_status !== "completed" || row.payment_status !== "paid") {
+    return json({ verified: false, payment_status: "pending" }, 202);
+  }
+
+  // Currency is currently USD, whose Stripe amounts are in cents.
+  // Report the actual stored payment, not a browser-supplied price.
+  if (!row.transaction_id || !isActiveCheckoutPlan(row.plan) ||
+      typeof row.amount_minor !== "number" ||
+      !Number.isSafeInteger(row.amount_minor) ||
+      row.amount_minor <= 0 || row.currency !== "usd") {
+    throw new ApiError(409, "invalid_purchase_record",
+      "Purchase cannot be reported.");
+  }
+
+  return json({
+    verified: true,
+    payment_status: "paid",
+    transaction_id: row.transaction_id,
+    plan: row.plan,
+    value: row.amount_minor / 100,
+    currency: "USD",
+  });
+}
+
+/* One Party and Business: bind exactly one paid purchase to one event. */
+export async function activatePaidEvent(request: Request, env: Env): Promise<Response> {
+  const claims = await requirePersonalAccess(request, env);
+  const body = await readJson<{ eventId?: unknown; plan?: unknown }>(request, 2048);
+  const eventId = requireString(body?.eventId, "eventId", { min: 1, max: 128 });
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(eventId) ||
+      (body?.plan !== "ONE_EVENT" && body?.plan !== "BUSINESS")) {
+    throw new ApiError(400, "invalid_paid_event", "Invalid single-event activation.");
+  }
+  const plan = body.plan;
+  const now = new Date();
+  const end = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+  // Atomic insert selects an unused, non-revoked paid entitlement only.
+  await env.DB.prepare(
+    `INSERT INTO paid_event_activations (purchase_id,customer_id,event_id,plan,activated_at,ends_at)
+      SELECT p.id,p.customer_id,?1,p.plan,?2,?3
+      FROM purchases p JOIN entitlements e ON e.purchase_id=p.id
+      WHERE p.customer_id=?4 AND p.plan=?5 AND p.status='paid'
+        AND e.revoked_at IS NULL AND (e.expires_at IS NULL OR e.expires_at>?2)
+        AND NOT EXISTS (SELECT 1 FROM paid_event_activations WHERE purchase_id=p.id)
+        AND NOT EXISTS (SELECT 1 FROM paid_event_activations WHERE customer_id=?4 AND plan=?5 AND event_id=?1)
+      ORDER BY p.paid_at,p.id LIMIT 1
+      ON CONFLICT DO NOTHING`
+  ).bind(eventId, now.toISOString(), end.toISOString(), claims.sub, plan).run();
+
+  const activation = await env.DB.prepare(
+    `SELECT a.event_id,a.plan,a.activated_at,a.ends_at
+       FROM paid_event_activations a JOIN purchases p ON p.id=a.purchase_id
+       JOIN entitlements e ON e.purchase_id=p.id
+      WHERE a.customer_id=?1 AND a.plan=?2 AND a.event_id=?3 AND p.status='paid'
+        AND e.revoked_at IS NULL AND (e.expires_at IS NULL OR e.expires_at>?4)`
+  ).bind(claims.sub, plan, eventId, now.toISOString())
+    .first<{event_id:string;plan:string;activated_at:string;ends_at:string}>();
+  if (!activation) {
+    throw new ApiError(409, "event_pass_unavailable", "This purchase has already been used for another event. Buy another event pass or restore the original event.");
+  }
+  if (Date.parse(activation.ends_at) <= now.getTime()) {
+    throw new ApiError(409, "event_pass_ended", "This paid event has ended. Buy another event pass to start another event.");
+  }
+  return json({eventId: activation.event_id, plan: activation.plan,
+    activatedAt: activation.activated_at, endsAt: activation.ends_at});
 }

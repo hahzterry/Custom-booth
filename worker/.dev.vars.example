@@ -1,5 +1,0 @@
-# Copy to .dev.vars for local development. Never commit .dev.vars.
-STRIPE_SECRET_KEY= 
-STRIPE_WEBHOOK_SECRET=
-TOKEN_SIGNING_SECRET= 
-PLATFORM_ADMIN_BEARER_TOKEN= 

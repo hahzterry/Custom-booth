@@ -5,6 +5,8 @@ import {
   requestEntitlementRestore,
   stripeWebhook,
   verifyEntitlementRestore,
+  verifyCheckoutPurchase,
+  activatePaidEvent,
 } from "./billing";
 import {
   createEvent,
@@ -93,6 +95,13 @@ async function route(
   if (method === "POST" && path === "/v1/billing/checkout") {
     return createCheckout(request, env);
   }
+  if (method === "POST" && path === "/v1/entitlements/event/activate") {
+    return activatePaidEvent(request, env);
+  }
+  if (method === "POST" && path === "/v1/billing/checkout/verify") {
+    return verifyCheckoutPurchase(request, env);
+  }
+
   if (method === "GET" && path === "/v1/billing/founding") {
     return foundingAvailability(env);
   }
@@ -229,10 +238,11 @@ function validateCoreConfiguration(env: Env): void {
 }
 
 async function enforceRateLimits(request: Request, env: Env): Promise<void> {
-  const path = new URL(request.url).pathname;
+  const path = new URL(request.url).pathname.replace(/\/$/, "") || "/";
   const actor = request.headers.get("cf-connecting-ip") ?? "anonymous";
   if (
     path === "/v1/billing/checkout" ||
+    path === "/v1/billing/checkout/verify" ||
     path === "/v1/entitlements/restore/request"
   ) {
     const outcome = await env.CHECKOUT_RATE_LIMITER.limit({ key: `${path}:${actor}` });
