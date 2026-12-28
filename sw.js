@@ -1,14 +1,15 @@
 // ─────────────────────────────────────────────────────────────
 // LUMEE BOOTH SERVICE WORKER
-// v12 — Safari-safe / Chrome-safe / Firefox-safe
+// v13 — Safari-safe / Chrome-safe / Firefox-safe
 // ─────────────────────────────────────────────────────────────
 
-const CACHE_NAME = 'mybishbash-photobooth-v12';
+const CACHE_NAME = 'mybishbash-photobooth-v13';
 
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/styles.css',
+  '/google-ads.js',
 
   '/fonts.js',
   '/covers.js',

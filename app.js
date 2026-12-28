@@ -3368,7 +3368,7 @@ if ("serviceWorker" in navigator) {
       let registration;
       let updateInFlight = false;
       try {
-        registration = await navigator.serviceWorker.register("./sw.js", {
+        registration = await navigator.serviceWorker.register("/sw.js", {
           updateViaCache: "none",
         });
       } catch (error) {

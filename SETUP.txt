@@ -1,0 +1,18 @@
+LUMEE BOOTH — STRIPE ALL PLANS
+
+All five paid packages use one-time USD prices:
+ONE_EVENT 44, PERSONAL_6_MONTH 122, PERSONAL_12_MONTH 222, FOUNDING_LIFETIME 377, BUSINESS 666.
+Business and One Party use 48-hour single-event activation from Start Event.
+Business cloud organisational API onboarding and attendee/consent persistence are not automated by this patch. Do not advertise automated cloud email/consent collection until configured and tested. Business logo is loaded into the current booth session.
+
+Use the copy-paste installer first to preserve existing HTML and JS tracking. It checks all hunks and stops before changing files if they differ. If the installer stops, send the current affected file to adapt the changes. ZIP replacement files are based on the uploaded source and previously-updated GTM billing source; replacing full files can overwrite newer manual edits and head tags. Do not overwrite your real wrangler.toml with the example. Keep Stripe secrets in Cloudflare, not Git.
+Configure STRIPE_PRICE_ONE_EVENT, STRIPE_PRICE_PERSONAL_6_MONTH, STRIPE_PRICE_PERSONAL_12_MONTH, STRIPE_PRICE_FOUNDING_LIFETIME, STRIPE_PRICE_BUSINESS with live one-time USD price IDs. Existing app origin, API base, webhook secret and token signing key must be correct.
+Test using a separate Stripe sandbox + D1 database, then back up your production D1 database before applying migrations:
+  cd worker
+  npx wrangler d1 export DB --remote --output=../lumee-db-backup.sql
+  npx wrangler d1 migrations list DB --remote
+  npx wrangler d1 migrations apply DB --remote
+  npx wrangler deploy
+Deploy front end only after backend migration/deploy. Do not commit the private backup.
+Required webhook types: checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, checkout.session.expired, charge.refunded, charge.dispute.created, charge.dispute.closed.
+Local verification: all five createCheckout + simulated signed payment webhooks passed, 48-hour Business activation and second-event rejection, repeat checkouts, founding count and refund rejection passed. Migration worked on the provided test database and initial schema; no live API or production DB verification. JS syntax checks passed. Full browser and Cloudflare/Stripe integration tests are still required. Founding lifetime reserves capacity before checkout; if Stripe API fails ambiguously before returning a session, reconcile the held reservation against Stripe rather than releasing it blindly.

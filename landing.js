@@ -3,7 +3,6 @@
    LUMEE BOOTH — LANDING.JS
    Interactive Landing Experience + Google Ads / GTM Tracking
 
-   GTM Container: GTM-M7MK57ZW
    Google Ads: AW-17838534837
 
    Preserves existing MyBishBash application compatibility.

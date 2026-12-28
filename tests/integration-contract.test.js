@@ -652,9 +652,9 @@ test("keeps internal plans, tests and credentials out of the static deployment",
 });
 
 test("loads capabilities before the booth and demo integrations", function () {
-  var product = html.indexOf('src="product.js"');
-  var appScript = html.indexOf('src="app.js"');
-  var marketing = html.indexOf('src="marketing.js"');
+  var product = html.search(/src="\/?product\.js"/);
+  var appScript = html.search(/src="\/?app\.js"/);
+  var marketing = html.search(/src="\/?marketing\.js"/);
   assert.ok(product >= 0 && appScript > product && marketing > appScript);
 });
 

@@ -2,7 +2,6 @@
    LUMEE BOOTH — MARKETING.JS
    Product Demonstrations + Google Ads Tracking
 
-   GTM: GTM-M7MK57ZW
    Google Ads: AW-17838534837
 ========================================================== */
 

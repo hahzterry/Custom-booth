@@ -118,33 +118,31 @@
   PLAN_METADATA[ENTITLEMENTS.ONE_EVENT] = {
     entitlement: ENTITLEMENTS.ONE_EVENT,
     label: "One Party",
-    amountMinor: 4400,        // $444.00 USD (25% below ~$60 avg)
+    amountMinor: 4400,        // $44 USD
     currency: "USD",
     durationMonths: null,
     lifetime: false,
     contactSales: false,
     checkoutProductKey: "one_event",
     saleStatus: PLAN_SALE_STATUS.ACTIVE,
-    /* Recovery for this new entitlement does not exist in the Worker yet.
-       Billing remains closed until PB-16 proves recovery end to end. */
-    restoreSupported: false
+    restoreSupported: true
   };
   PLAN_METADATA[ENTITLEMENTS.PERSONAL_6_MONTH] = {
     entitlement: ENTITLEMENTS.PERSONAL_6_MONTH,
-    label: "Legacy 6 Months",
-    amountMinor: 12200,       // $122.00 USD (Retired, for history)
+    label: "6 Month Plan",
+    amountMinor: 12200,       // $122 USD
     currency: "USD",
     durationMonths: 6,
     lifetime: false,
     contactSales: false,
-    checkoutProductKey: null,
-    saleStatus: PLAN_SALE_STATUS.RETIRED,
+    checkoutProductKey: "personal_6_month",
+    saleStatus: PLAN_SALE_STATUS.ACTIVE,
     restoreSupported: true
   };
   PLAN_METADATA[ENTITLEMENTS.PERSONAL_12_MONTH] = {
     entitlement: ENTITLEMENTS.PERSONAL_12_MONTH,
     label: "Annual",
-    amountMinor: 22200,       // $222.00 USD (25% below ~$300 avg)
+    amountMinor: 22200,       // $222 USD
     currency: "USD",
     durationMonths: 12,
     lifetime: false,
@@ -156,13 +154,13 @@
   PLAN_METADATA[ENTITLEMENTS.FOUNDING_LIFETIME] = {
     entitlement: ENTITLEMENTS.FOUNDING_LIFETIME,
     label: "Founding Lifetime",
-    amountMinor: 37700,       // $377.00 USD (25% below ~$500 avg, kept retired)
+    amountMinor: 37700,       // $377 USD
     currency: "USD",
     durationMonths: null,
     lifetime: true,
     contactSales: false,
-    checkoutProductKey: null,
-    saleStatus: PLAN_SALE_STATUS.RETIRED,
+    checkoutProductKey: "founding_lifetime",
+    saleStatus: PLAN_SALE_STATUS.ACTIVE,
     restoreSupported: true,
     foundingCustomerLimit: 500,
     remainingQuantitySource: "verified_purchase_records"
@@ -170,14 +168,14 @@
   PLAN_METADATA[ENTITLEMENTS.BUSINESS] = {
     entitlement: ENTITLEMENTS.BUSINESS,
     label: "For Business",
-    amountMinor: 66600,       // $666.00 USD (25% below ~$800 avg)
+    amountMinor: 66600,       // $666 USD
     currency: "USD",
     durationMonths: null,
     lifetime: false,
-    contactSales: true,
-    checkoutProductKey: null,
-    saleStatus: PLAN_SALE_STATUS.CONTACT,
-    restoreSupported: false
+    contactSales: false,
+    checkoutProductKey: "business",
+    saleStatus: PLAN_SALE_STATUS.ACTIVE,
+    restoreSupported: true
   };
   deepFreeze(PLAN_METADATA);
 
@@ -186,8 +184,8 @@
      state written after a verified webhook. */
   var CHECKOUT_POLICY = deepFreeze({
     provider: "stripe_checkout",
-    checkoutCreationEnabled: false,
-    closedReason: "billing_gate_not_passed",
+    checkoutCreationEnabled: true,
+    closedReason: null,
     clientSuccessRedirectGrantsEntitlement: false,
     paidEntitlementAuthority: "verified_webhook",
     foundingCountSource: "verified_purchase_records",
@@ -279,13 +277,13 @@
     endsOn: "event_status_ended",
     sessionCap: null,
     photoCap: null,
-    enforcementAuthority: "local_device_mvp",
-    localStateClearBehaviour: "fails_open"
+    enforcementAuthority: "server_purchase_activation",
+    localStateClearBehaviour: "requires_original_event_or_new_purchase"
   });
 
   function getEventScope(entitlement) {
     assertEntitlement(entitlement);
-    return entitlement === ENTITLEMENTS.ONE_EVENT ? ONE_EVENT_SCOPE : null;
+    return (entitlement === ENTITLEMENTS.ONE_EVENT || entitlement === ENTITLEMENTS.BUSINESS) ? ONE_EVENT_SCOPE : null;
   }
 
   var EXPORT_FORMATS = deepFreeze([
